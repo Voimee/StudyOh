@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>StudyOh — MTK RANK</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -39,6 +39,12 @@
     @keyframes fadeIn {
       from { opacity: 0; transform: translateY(6px); }
       to { opacity: 1; transform: translateY(0); }
+    }
+    header.sticky {
+      padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));
+    }
+    footer.sticky {
+      padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
     }
     .animate-fade-in {
       animation: fadeIn 0.2s ease-out forwards;
@@ -1199,13 +1205,9 @@
               <span>Sebelumnya</span>
             </button>
 
-            <button onclick="nextQuestion();" ${idx === QUESTIONS_PER_SESSION - 1 ? 'disabled' : ''}
-              class="py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 transition ${
-                idx === QUESTIONS_PER_SESSION - 1
-                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                  : 'bg-blue-600 hover:bg-blue-700 text-white'
-              }">
-              <span>Selanjutnya</span>
+            <button onclick="${idx === QUESTIONS_PER_SESSION - 1 ? 'confirmSubmitExam();' : 'nextQuestion();'}"
+              class="py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 transition bg-blue-600 hover:bg-blue-700 text-white">
+              <span>${idx === QUESTIONS_PER_SESSION - 1 ? 'Kumpulkan' : 'Selanjutnya'}</span>
               <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2.2">
                 <polyline points="9 18 15 12 9 6"/>
               </svg>
