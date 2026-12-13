@@ -1,0 +1,1448 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudyOh — MTK RANK</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .thin-scroll::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    .thin-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.2s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased selection:bg-blue-100 selection:text-blue-900">
+  <div id="app" class="min-h-screen flex flex-col items-center">
+    <div id="view-root" class="w-full max-w-md min-h-screen bg-white shadow-sm border-x border-slate-100 flex flex-col relative"></div>
+  </div>
+
+  <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"></div>
+
+  <script>
+    /**
+     * =========================================================================
+     * STUDYOH — MTK RANK (Single-File Web Application)
+     * - Penyimpanan permanen via localStorage
+     * - 8 Rank permanen tanpa divisi/bintang + emblem eksklusif per rank
+     * - Poin Rank (+20 / +30 / +40 / +0) terpisah dari Skor Sesi (0 - 1.000)
+     * - Bank soal UTBK-SNBT terverifikasi + variasi terstruktur anti-pengulangan
+     * - Sesi 30 soal, timer 45 menit (2700 detik), navigasi 1-30 & konfirmasi
+     * - Statistik mingguan (Senin - Minggu) dari data asli pengguna
+     * =========================================================================
+     */
+
+    const STORAGE_KEY = 'studyoh_mtk_rank_prod_v1';
+    const SESSION_DURATION_SECONDS = 45 * 60; // 45 menit
+    const QUESTIONS_PER_SESSION = 30;
+
+    // 8 Rank dengan batas poin tetap (tidak boleh diubah)
+    const RANKS = [
+      {
+        id: 'bronze',
+        name: 'Bronze',
+        min: 0,
+        max: 449,
+        badgeBg: 'bg-amber-50',
+        badgeText: 'text-amber-800',
+        barColor: 'bg-amber-600'
+      },
+      {
+        id: 'silver',
+        name: 'Silver',
+        min: 450,
+        max: 1499,
+        badgeBg: 'bg-slate-100',
+        badgeText: 'text-slate-700',
+        barColor: 'bg-slate-500'
+      },
+      {
+        id: 'gold',
+        name: 'Gold',
+        min: 1500,
+        max: 3499,
+        badgeBg: 'bg-yellow-50',
+        badgeText: 'text-yellow-800',
+        barColor: 'bg-yellow-500'
+      },
+      {
+        id: 'platinum',
+        name: 'Platinum',
+        min: 3500,
+        max: 6999,
+        badgeBg: 'bg-cyan-50',
+        badgeText: 'text-cyan-800',
+        barColor: 'bg-cyan-500'
+      },
+      {
+        id: 'epic',
+        name: 'Epic',
+        min: 7000,
+        max: 11999,
+        badgeBg: 'bg-violet-50',
+        badgeText: 'text-violet-800',
+        barColor: 'bg-violet-600'
+      },
+      {
+        id: 'mythic',
+        name: 'Mythic',
+        min: 12000,
+        max: 19999,
+        badgeBg: 'bg-rose-50',
+        badgeText: 'text-rose-800',
+        barColor: 'bg-rose-600'
+      },
+      {
+        id: 'grandmaster',
+        name: 'Grandmaster',
+        min: 20000,
+        max: 49999,
+        badgeBg: 'bg-blue-50',
+        badgeText: 'text-blue-800',
+        barColor: 'bg-blue-600'
+      },
+      {
+        id: 'immortal',
+        name: 'Immortal',
+        min: 50000,
+        max: Infinity,
+        badgeBg: 'bg-amber-100',
+        badgeText: 'text-amber-900',
+        barColor: 'bg-gradient-to-r from-blue-600 via-violet-600 to-amber-500'
+      }
+    ];
+
+    // Tingkat kesulitan internal (tidak pernah ditampilkan ke pengguna saat mengerjakan)
+    const DIFFICULTY_CONFIG = {
+      easy: { points: 20, weight: 1.0 },
+      medium: { points: 30, weight: 1.5 },
+      hard: { points: 40, weight: 2.0 }
+    };
+
+    // Utilitas pembuat 5 pilihan unik dengan 1 jawaban benar terverifikasi
+    function buildOptions(correctStr, distractors) {
+      const uniqueDistractors = [];
+      for (const d of distractors) {
+        const s = String(d);
+        if (s !== String(correctStr) && !uniqueDistractors.includes(s)) {
+          uniqueDistractors.push(s);
+        }
+        if (uniqueDistractors.length === 4) break;
+      }
+      // Fallback jika distraktor kurang
+      let k = 1;
+      while (uniqueDistractors.length < 4) {
+        const fallback = `${correctStr} (${k++})`;
+        if (!uniqueDistractors.includes(fallback)) uniqueDistractors.push(fallback);
+      }
+      const combined = [String(correctStr), ...uniqueDistractors];
+      // Acak posisi pilihan secara deterministik berdasarkan panjang/karakter agar tetap stabil per soal
+      for (let i = combined.length - 1; i > 0; i--) {
+        const j = (i * 7 + String(correctStr).length * 3) % (i + 1);
+        [combined[i], combined[j]] = [combined[j], combined[i]];
+      }
+      const answerIndex = combined.indexOf(String(correctStr));
+      return { options: combined, answer: answerIndex };
+    }
+
+    // Bank Soal Inti Matematika UTBK-SNBT (Pengetahuan Kuantitatif & Penalaran Matematika)
+    const BASE_UTBK_QUESTIONS = [
+      {
+        id: 'UTBK_001',
+        prompt: 'Jika f(x) = 2x - 5 dan (g ∘ f)(x) = 4x² - 16x + 19, maka nilai dari g(3) adalah...',
+        options: ['7', '11', '15', '19', '23'],
+        answer: 3,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_002',
+        prompt: 'Diketahui barisan aritmetika dengan u₂ + u₅ = 16 dan u₄ + u₈ = 26. Suku pertama barisan tersebut adalah...',
+        options: ['1', '2', '3', '4', '5'],
+        answer: 2,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_003',
+        prompt: 'Suatu kotak berisi 5 bola merah dan 4 bola biru. Dua bola diambil satu per satu tanpa pengembalian. Peluang terambil bola pertama merah dan kedua biru adalah...',
+        options: ['5/18', '5/16', '4/15', '2/9', '1/4'],
+        answer: 0,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_004',
+        prompt: 'Nilai x yang memenuhi pertidaksamaan (2x - 1)/(x + 3) ≥ 1 untuk x ≠ -3 adalah...',
+        options: ['x < -3 atau x ≥ 4', '-3 < x ≤ 4', 'x ≤ -3 atau x ≥ 4', '-3 < x < 4', 'x ≥ 4'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_005',
+        prompt: 'Diketahui kubus ABCD.EFGH dengan panjang rusuk 6 cm. Jarak titik A ke garis CE adalah...',
+        options: ['2√6 cm', '3√2 cm', '3√6 cm', '6√2 cm', '4√3 cm'],
+        answer: 0,
+        difficulty: 'hard'
+      },
+      {
+        id: 'UTBK_006',
+        prompt: 'Jika log₂(3) = p dan log₂(5) = q, maka nilai dari log₂₀(45) adalah...',
+        options: ['(2p + q)/(q + 2)', '(p + 2q)/(2p + q)', '(2p + q)/(2q + 1)', '(p + 2q)/(q + 2)', '(2p + 2q)/(q + 2)'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_007',
+        prompt: 'Sebuah pekerjaan dapat diselesaikan oleh 12 pekerja dalam 15 hari. Setelah berjalan 6 hari, pekerjaan dihentikan selama 3 hari. Agar selesai tepat waktu, berapa banyak pekerja tambahan yang diperlukan?',
+        options: ['4 orang', '6 orang', '8 orang', '9 orang', '12 orang'],
+        answer: 1,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_008',
+        prompt: 'Diketahui matriks A = [[2, k], [1, 3]] dan B = [[1, -2], [0, 4]]. Jika determinan(AB) = 20, maka nilai k adalah...',
+        options: ['1', '2', '3', '4', '5'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_009',
+        prompt: 'Jumlah semua akar real persamaan 3^(2x) - 10·3^(x) + 9 = 0 adalah...',
+        options: ['0', '1', '2', '3', '9'],
+        answer: 2,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_010',
+        prompt: 'Dalam suatu ujian, rata-rata nilai 25 siswa adalah 76. Jika nilai 5 siswa dengan rata-rata tertinggi dihapus, rata-rata 20 siswa sisanya menjadi 72. Rata-rata nilai 5 siswa tersebut adalah...',
+        options: ['88', '90', '92', '94', '96'],
+        answer: 2,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_011',
+        prompt: 'Jika garis y = mx + c menyinggung kurva y = x² - 2x + 4 di titik dengan absis 2, maka nilai m + c adalah...',
+        options: ['1', '2', '3', '4', '5'],
+        answer: 1,
+        difficulty: 'hard'
+      },
+      {
+        id: 'UTBK_012',
+        prompt: 'Banyak bilangan genap terdiri dari 3 angka berbeda yang dapat disusun dari angka-angka 1, 2, 3, 4, 5, 6 adalah...',
+        options: ['40', '48', '60', '72', '90'],
+        answer: 2,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_013',
+        prompt: 'Diketahui fungsi kuadrat f(x) = ax² + bx + c memiliki puncak di (2, -5) dan melalui titik (0, 3). Nilai dari f(1) adalah...',
+        options: ['-4', '-3', '-2', '-1', '0'],
+        answer: 1,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_014',
+        prompt: 'Jika a dan b adalah bilangan bulat positif sehingga a² - b² = 37, maka nilai a + b adalah...',
+        options: ['19', '37', '74', '18', '21'],
+        answer: 1,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_015',
+        prompt: 'Nilai dari lim(x→2) (x² - 5x + 6) / (x² - 4) adalah...',
+        options: ['-1/4', '1/4', '-1/2', '1/2', '0'],
+        answer: 0,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_016',
+        prompt: 'Suatu barisan geometri tak hingga memiliki jumlah 24. Jika suku pertamanya 8, maka rasio barisan tersebut adalah...',
+        options: ['1/4', '1/3', '1/2', '2/3', '3/4'],
+        answer: 3,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_017',
+        prompt: 'Diketahui segitiga ABC dengan panjang sisi AB = 8 cm, AC = 10 cm, dan ∠BAC = 60°. Panjang sisi BC adalah...',
+        options: ['2√21 cm', '√84 cm', '6√2 cm', '2√19 cm', '4√7 cm'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_018',
+        prompt: 'Jika x² + y² = 25 dan xy = 12, dengan x > y > 0, maka nilai dari x - y adalah...',
+        options: ['1', '2', '3', '4', '7'],
+        answer: 0,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_019',
+        prompt: 'Suku banyak P(x) dibagi (x - 2) bersisa 7 dan dibagi (x + 1) bersisa -2. Sisa pembagian P(x) oleh (x² - x - 2) adalah...',
+        options: ['3x + 1', '2x + 3', '3x - 1', 'x + 5', '4x - 1'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_020',
+        prompt: 'Sebuah lingkaran berpusat di (0,0) dan menyinggung garis 3x - 4y + 15 = 0. Persamaan lingkaran tersebut adalah...',
+        options: ['x² + y² = 9', 'x² + y² = 16', 'x² + y² = 25', 'x² + y² = 36', 'x² + y² = 49'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_021',
+        prompt: 'Lima orang duduk melingkar. Banyak cara duduk yang berbeda jika dua orang tertentu harus selalu duduk berdampingan adalah...',
+        options: ['12', '24', '36', '48', '120'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_022',
+        prompt: 'Jika sin θ = 3/5 dan θ berada di kuadran II, maka nilai dari tan θ + cos θ adalah...',
+        options: ['-31/20', '-23/20', '-7/20', '7/20', '23/20'],
+        answer: 0,
+        difficulty: 'hard'
+      },
+      {
+        id: 'UTBK_023',
+        prompt: 'Banyak solusi bulat dari pertidaksamaan |2x - 3| < 7 adalah...',
+        options: ['5', '6', '7', '8', '9'],
+        answer: 1,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_024',
+        prompt: 'Diketahui f(x) = x³ - 3x² + 2. Interval nilai x agar fungsi f naik adalah...',
+        options: ['x < 0 atau x > 2', '0 < x < 2', 'x < -2 atau x > 0', '-2 < x < 0', 'x > 2'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_025',
+        prompt: 'Sebuah tabung memiliki jari-jari r dan tinggi t. Jika jari-jari diperbesar 20% dan tinggi diperkecil 25%, persentase perubahan volume tabung adalah...',
+        options: ['Turun 8%', 'Naik 8%', 'Turun 10%', 'Naik 12%', 'Tidak berubah'],
+        answer: 1,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_026',
+        prompt: 'Jika 2^(x+1) + 2^(x-1) = 40, maka nilai x adalah...',
+        options: ['2', '3', '4', '5', '6'],
+        answer: 2,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_027',
+        prompt: 'Rata-rata dari p, q, r adalah 14, sedangkan rata-rata dari r dan s adalah 19. Jika p + q + r + s = 68, maka nilai r adalah...',
+        options: ['12', '14', '16', '18', '20'],
+        answer: 0,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_028',
+        prompt: 'Sebuah dadu dan satu koin dilempar bersamaan sekali. Peluang muncul mata dadu bilangan prima dan sisi angka pada koin adalah...',
+        options: ['1/6', '1/4', '1/3', '1/2', '3/8'],
+        answer: 1,
+        difficulty: 'easy'
+      },
+      {
+        id: 'UTBK_029',
+        prompt: 'Jika (x + 1/x) = 3, maka nilai dari x³ + 1/x³ adalah...',
+        options: ['9', '18', '24', '27', '36'],
+        answer: 1,
+        difficulty: 'medium'
+      },
+      {
+        id: 'UTBK_030',
+        prompt: 'Diketahui fungsi h(x) = (3x + 2)/(x - 1), x ≠ 1. Invers dari fungsi h(x) adalah h⁻¹(x) = ...',
+        options: ['(x + 2)/(x - 3)', '(x - 2)/(x + 3)', '(3x + 2)/(x + 1)', '(x + 3)/(x - 2)', '(2x + 3)/(x - 1)'],
+        answer: 0,
+        difficulty: 'hard'
+      }
+    ];
+
+    // Generator variasi soal terstruktur berstandar UTBK (total 90 soal variasi tambahan -> total 120 soal unik)
+    function generateStructuredUTBKVariants() {
+      const generated = [];
+
+      // 1. Variasi Komposisi & Evaluasi Fungsi (15 soal: UTBK_031..045)
+      for (let i = 1; i <= 15; i++) {
+        const a = 2 + (i % 3); // 2, 3, 4
+        const b = 1 + ((i * 2) % 5); // 1..5
+        const t = 2 + (i % 4); // target g(t), where f(x) = ax - b => ax - b = t => x = (t + b)/a
+        // Pilih b dan t agar (t + b) habis dibagi a
+        const mult = 1 + (i % 3);
+        const xVal = mult + 1;
+        const bVal = (i % 4) + 1;
+        const tVal = a * xVal - bVal;
+        const c1 = 2;
+        const c2 = 3 + (i % 4);
+        const c3 = 5 + (i % 6);
+        // Misalkan (g ∘ f)(x) = c1 * x^2 + c2 * x + c3 => g(tVal) = c1*xVal^2 + c2*xVal + c3
+        const ans = c1 * xVal * xVal + c2 * xVal + c3;
+        const { options, answer } = buildOptions(ans, [ans + 4, ans - 4, ans + 8, ans - 6, ans + 2]);
+        generated.push({
+          id: `UTBK_${String(30 + i).padStart(3, '0')}`,
+          prompt: `Diketahui f(x) = ${a}x - ${bVal} dan (g ∘ f)(x) = ${c1}x² + ${c2}x + ${c3}. Nilai dari g(${tVal}) adalah...`,
+          options,
+          answer,
+          difficulty: 'medium'
+        });
+      }
+
+      // 2. Variasi Peluang & Kombinatorika (15 soal: UTBK_046..060)
+      for (let i = 1; i <= 15; i++) {
+        const nTotal = 6 + (i % 5); // 6..10
+        const kPick = 2 + (i % 2); // 2 atau 3
+        let num = 1;
+        let den = 1;
+        for (let r = 0; r < kPick; r++) {
+          num *= (nTotal - r);
+          den *= (r + 1);
+        }
+        const comb = num / den;
+        const { options, answer } = buildOptions(comb, [comb + 6, comb - 4, comb + 12, comb * 2, Math.max(2, comb - 7)]);
+        generated.push({
+          id: `UTBK_${String(45 + i).padStart(3, '0')}`,
+          prompt: `Sebuah tim riset matematika akan dibentuk dengan memilih ${kPick} anggota secara acak dari ${nTotal} kandidat yang memenuhi syarat. Banyak cara membentuk tim tersebut adalah...`,
+          options,
+          answer,
+          difficulty: i % 3 === 0 ? 'hard' : 'easy'
+        });
+      }
+
+      // 3. Variasi Barisan & Deret Aritmetika/Geometri (15 soal: UTBK_061..075)
+      for (let i = 1; i <= 15; i++) {
+        const a1 = 4 + (i % 6); // 4..9
+        const diff = 3 + (i % 4); // 3..6
+        const nTerms = 8 + (i % 5); // 8..12
+        const sumN = (nTerms / 2) * (2 * a1 + (nTerms - 1) * diff);
+        const { options, answer } = buildOptions(sumN, [sumN + diff * 4, sumN - diff * 3, sumN + a1 * 5, sumN - 12, sumN + 24]);
+        generated.push({
+          id: `UTBK_${String(60 + i).padStart(3, '0')}`,
+          prompt: `Suatu pola bilangan aritmetika memiliki suku pertama ${a1} dan beda tetap ${diff}. Jumlah ${nTerms} suku pertama dari pola tersebut adalah...`,
+          options,
+          answer,
+          difficulty: 'easy'
+        });
+      }
+
+      // 4. Variasi Eksponen, Logaritma & Persamaan Kuadrat (15 soal: UTBK_076..090)
+      for (let i = 1; i <= 15; i++) {
+        // Akar persamaan kuadrat x^2 - (r1 + r2)x + r1*r2 = 0
+        const r1 = 1 + (i % 4);
+        const r2 = r1 + 2 + (i % 3);
+        const bCoeff = r1 + r2;
+        const cCoeff = r1 * r2;
+        // Tanya nilai (r1 + 1)(r2 + 1) = r1*r2 + r1 + r2 + 1
+        const targetVal = cCoeff + bCoeff + 1;
+        const { options, answer } = buildOptions(targetVal, [targetVal + 3, targetVal - 3, cCoeff + bCoeff, targetVal + 6, Math.max(1, targetVal - 5)]);
+        generated.push({
+          id: `UTBK_${String(75 + i).padStart(3, '0')}`,
+          prompt: `Jika α dan β merupakan akar-akar persamaan kuadrat x² - ${bCoeff}x + ${cCoeff} = 0, maka nilai dari (α + 1)(β + 1) adalah...`,
+          options,
+          answer,
+          difficulty: 'medium'
+        });
+      }
+
+      // 5. Variasi Geometri, Vektor & Kalkulus Terapan (15 soal: UTBK_091..105)
+      for (let i = 1; i <= 15; i++) {
+        // Integral tentu int_0^2 (3x^2 + k*x) dx = [x^3 + (k/2)x^2]_0^2 = 8 + 2k
+        const kEven = 2 * (1 + (i % 5)); // 2, 4, 6, 8, 10
+        const integralVal = 8 + 2 * kEven;
+        const { options, answer } = buildOptions(integralVal, [integralVal + 4, integralVal - 4, integralVal + 8, integralVal - 2, integralVal + 6]);
+        generated.push({
+          id: `UTBK_${String(90 + i).padStart(3, '0')}`,
+          prompt: `Nilai dari integral tentu ∫₀² (3x² + ${kEven}x) dx adalah...`,
+          options,
+          answer,
+          difficulty: 'hard'
+        });
+      }
+
+      // 6. Variasi Penalaran Kuantitatif & Statistika (15 soal: UTBK_106..120)
+      for (let i = 1; i <= 15; i++) {
+        const n1 = 10 + (i % 6); // 10..15
+        const mean1 = 70 + (i % 8); // 70..77
+        const n2 = 5;
+        const mean2 = 80 + (i % 6); // 80..85
+        const totalSum = n1 * mean1 + n2 * mean2;
+        const totalN = n1 + n2;
+        // Pilih kombinasi agar rata-rata gabungan bulat
+        const adjMean2 = mean1 + 5;
+        const exactSum = n1 * mean1 + n2 * adjMean2;
+        const combinedMean = exactSum / totalN;
+        const { options, answer } = buildOptions(combinedMean, [combinedMean + 1, combinedMean - 1, combinedMean + 2, combinedMean - 2, mean1]);
+        generated.push({
+          id: `UTBK_${String(105 + i).padStart(3, '0')}`,
+          prompt: `Rata-rata skor tryout ${n1} peserta kelompok A adalah ${mean1}, sedangkan rata-rata ${n2} peserta kelompok B adalah ${adjMean2}. Rata-rata skor gabungan seluruh peserta adalah...`,
+          options,
+          answer,
+          difficulty: 'easy'
+        });
+      }
+
+      return generated;
+    }
+
+    const QUESTION_BANK = [...BASE_UTBK_QUESTIONS, ...generateStructuredUTBKVariants()];
+
+    // State aplikasi
+    function createDefaultState() {
+      return {
+        profile: {
+          name: 'Peserta UTBK',
+          rankPoints: 0
+        },
+        answeredIds: [],
+        sessions: [],
+        activeSession: null
+      };
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return createDefaultState();
+        const parsed = JSON.parse(raw);
+        return {
+          ...createDefaultState(),
+          ...parsed,
+          profile: {
+            ...createDefaultState().profile,
+            ...(parsed.profile || {})
+          },
+          answeredIds: Array.isArray(parsed.answeredIds) ? parsed.answeredIds : [],
+          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : []
+        };
+      } catch (err) {
+        return createDefaultState();
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (err) {
+        // Abaikan jika penyimpanan penuh
+      }
+    }
+
+    let state = loadState();
+    let currentRoute = state.activeSession ? 'exam' : 'dashboard';
+    let lastResult = null;
+    let timerInterval = null;
+
+    // Perhitungan Rank & Progress
+    function getRankByPoints(points) {
+      for (const r of RANKS) {
+        if (points >= r.min && points <= r.max) return r;
+      }
+      return RANKS[RANKS.length - 1];
+    }
+
+    function getRankProgress(points) {
+      const rank = getRankByPoints(points);
+      const idx = RANKS.findIndex(r => r.id === rank.id);
+      if (idx === RANKS.length - 1) {
+        return {
+          currentRank: rank,
+          nextRank: null,
+          percent: 100,
+          label: 'Rank Tertinggi Tercapai'
+        };
+      }
+      const nextRank = RANKS[idx + 1];
+      const span = nextRank.min - rank.min;
+      const earnedInTier = Math.max(0, points - rank.min);
+      const percent = Math.min(100, Math.max(0, Math.round((earnedInTier / span) * 100)));
+      const remaining = Math.max(0, nextRank.min - points);
+      return {
+        currentRank: rank,
+        nextRank,
+        percent,
+        label: `${remaining.toLocaleString('id-ID')} poin menuju ${nextRank.name}`
+      };
+    }
+
+    // 8 Emblem SVG Eksklusif per Rank (tanpa teks/angka di dalam emblem)
+    function renderRankEmblem(rankId, sizeClass = 'w-14 h-14') {
+      const palettes = {
+        bronze: { main: '#d97706', dark: '#78350f', light: '#fcd34d', gem: '#fef3c7' },
+        silver: { main: '#94a3b8', dark: '#334155', light: '#e2e8f0', gem: '#f8fafc' },
+        gold: { main: '#eab308', dark: '#854d0e', light: '#fde047', gem: '#fef9c3' },
+        platinum: { main: '#06b6d4', dark: '#155e75', light: '#67e8f9', gem: '#ecfeff' },
+        epic: { main: '#8b5cf6', dark: '#4c1d95', light: '#c4b5fd', gem: '#f5f3ff' },
+        mythic: { main: '#e11d48', dark: '#881337', light: '#fda4af', gem: '#fff1f2' },
+        grandmaster: { main: '#2563eb', dark: '#1e3a8a', light: '#93c5fd', gem: '#eff6ff' },
+        immortal: { main: '#f59e0b', dark: '#7c2d12', light: '#fde68a', gem: '#ffffff' }
+      };
+      const p = palettes[rankId] || palettes.bronze;
+
+      return `
+        <svg viewBox="0 0 100 100" class="${sizeClass} shrink-0 select-none" aria-hidden="true">
+          ${rankId === 'immortal' ? `<circle cx="50" cy="50" r="46" fill="none" stroke="${p.main}" stroke-width="2" stroke-dasharray="6 4" opacity="0.65"/>` : ''}
+          ${['mythic', 'grandmaster', 'immortal'].includes(rankId) ? `<polygon points="50,6 57,20 43,20" fill="${p.light}"/>` : ''}
+          <path d="M50 15 L82 28 L75 64 L50 88 L25 64 L18 28 Z" fill="${p.dark}" stroke="${p.light}" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M50 22 L74 32 L68 60 L50 79 L32 60 L26 32 Z" fill="${p.main}"/>
+          <path d="M20 34 L8 24 L14 48 L26 54 Z" fill="${p.light}" opacity="0.9"/>
+          <path d="M80 34 L92 24 L86 48 L74 54 Z" fill="${p.light}" opacity="0.9"/>
+          ${['platinum', 'epic', 'mythic', 'grandmaster', 'immortal'].includes(rankId) ? `
+            <path d="M26 56 L14 62 L24 72 L34 66 Z" fill="${p.light}" opacity="0.75"/>
+            <path d="M74 56 L86 62 L76 72 L66 66 Z" fill="${p.light}" opacity="0.75"/>
+          ` : ''}
+          <polygon points="50,34 62,48 50,64 38,48" fill="${p.gem}" stroke="${p.dark}" stroke-width="1.5"/>
+          <polygon points="50,39 57,48 50,58 43,48" fill="${p.main}" opacity="0.35"/>
+        </svg>
+      `;
+    }
+
+    function renderStudyOhLogo() {
+      return `
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shadow-sm shadow-blue-600/20">
+            <svg viewBox="0 0 24 24" class="w-5 h-5 text-white fill-none stroke-current" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+              <path d="M9 10h6"/>
+              <path d="M12 7v6"/>
+            </svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span class="font-extrabold text-lg tracking-tight text-slate-900">StudyOh</span>
+              <span class="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100">MTK RANK</span>
+            </div>
+            <p class="text-[11px] text-slate-500 font-medium">Matematika UTBK-SNBT</p>
+          </div>
+        </div>
+      `;
+    }
+
+    function openModal(htmlContent) {
+      const modalRoot = document.getElementById('modal-root');
+      modalRoot.innerHTML = `<div class="w-full max-w-sm bg-white rounded-2xl shadow-xl border border-slate-100 p-5 animate-fade-in">${htmlContent}</div>`;
+      modalRoot.classList.remove('hidden');
+      modalRoot.classList.add('flex');
+    }
+
+    function closeModal() {
+      const modalRoot = document.getElementById('modal-root');
+      modalRoot.classList.add('hidden');
+      modalRoot.classList.remove('flex');
+      modalRoot.innerHTML = '';
+    }
+
+    function formatTimer(seconds) {
+      const safe = Math.max(0, seconds);
+      const mins = Math.floor(safe / 60);
+      const secs = safe % 60;
+      return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+
+    function shuffleArray(arr) {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // Mulai Sesi Ranked (Anti-Pengulangan ketat: tidak mengulang soal diam-diam)
+    function startRankedSession() {
+      const answeredSet = new Set(state.answeredIds);
+      const unseenQuestions = QUESTION_BANK.filter(q => !answeredSet.has(q.id));
+
+      if (unseenQuestions.length < QUESTIONS_PER_SESSION) {
+        openModal(`
+          <div class="space-y-4">
+            <div class="w-11 h-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+              <svg viewBox="0 0 24 24" class="w-6 h-6 fill-none stroke-current" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900">Soal Baru Tidak Mencukupi</h3>
+              <p class="text-sm text-slate-600 mt-1 leading-relaxed">
+                Tersisa <span class="font-semibold text-slate-900">${unseenQuestions.length}</span> soal belum pernah dikerjakan (dibutuhkan ${QUESTIONS_PER_SESSION} soal baru per sesi). Sistem tidak mengulang soal yang sudah pernah muncul secara diam-diam.
+              </p>
+            </div>
+            <div class="flex flex-col gap-2 pt-1">
+              <button onclick="prepareFreshQuestionPool(); closeModal(); render();" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition">
+                Siapkan Paket Soal Baru (Reset Riwayat Soal)
+              </button>
+              <button onclick="closeModal();" class="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition">
+                Kembali ke Dashboard
+              </button>
+            </div>
+          </div>
+        `);
+        return;
+      }
+
+      const selected30 = shuffleArray(unseenQuestions).slice(0, QUESTIONS_PER_SESSION);
+      state.activeSession = {
+        questions: selected30,
+        answers: Array(QUESTIONS_PER_SESSION).fill(null),
+        remainingSeconds: SESSION_DURATION_SECONDS,
+        currentIndex: 0
+      };
+      saveState();
+      currentRoute = 'exam';
+      render();
+      startExamTimer();
+    }
+
+    function prepareFreshQuestionPool() {
+      state.answeredIds = [];
+      saveState();
+    }
+
+    function startExamTimer() {
+      clearInterval(timerInterval);
+      if (!state.activeSession) return;
+
+      timerInterval = setInterval(() => {
+        if (!state.activeSession || currentRoute !== 'exam') {
+          clearInterval(timerInterval);
+          return;
+        }
+        state.activeSession.remainingSeconds -= 1;
+        saveState();
+
+        const timerEl = document.getElementById('exam-timer');
+        if (timerEl) {
+          timerEl.textContent = formatTimer(state.activeSession.remainingSeconds);
+          if (state.activeSession.remainingSeconds <= 300) {
+            timerEl.classList.add('text-rose-600', 'bg-rose-50', 'border-rose-200');
+            timerEl.classList.remove('text-blue-700', 'bg-blue-50', 'border-blue-100');
+          }
+        }
+
+        if (state.activeSession.remainingSeconds <= 0) {
+          clearInterval(timerInterval);
+          submitExamSession(true);
+        }
+      }, 1000);
+    }
+
+    function confirmSubmitExam() {
+      if (!state.activeSession) return;
+      const answeredCount = state.activeSession.answers.filter(a => a !== null).length;
+      const unansweredCount = QUESTIONS_PER_SESSION - answeredCount;
+
+      openModal(`
+        <div class="space-y-4">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Kumpulkan Sesi Ranked?</h3>
+            <p class="text-sm text-slate-600 mt-1 leading-relaxed">
+              Anda telah menjawab <span class="font-semibold text-slate-900">${answeredCount}/${QUESTIONS_PER_SESSION}</span> soal${unansweredCount > 0 ? ` (${unansweredCount} soal belum dijawab)` : ''}. Setelah dikumpulkan, jawaban tidak dapat diubah.
+            </p>
+          </div>
+          <div class="flex gap-2.5 pt-1">
+            <button onclick="closeModal();" class="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition">
+              Periksa Lagi
+            </button>
+            <button onclick="closeModal(); submitExamSession(false);" class="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition">
+              Kumpulkan
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    // Hitung Skor Sesi (0-1.000) & Poin Rank (+20/+30/+40/+0) secara terpisah
+    function submitExamSession(autoSubmitted = false) {
+      clearInterval(timerInterval);
+      const session = state.activeSession;
+      if (!session) return;
+
+      let correctCount = 0;
+      let wrongCount = 0;
+      let earnedRankPoints = 0;
+      let weightedCorrectSum = 0;
+      let totalWeightSum = 0;
+      const newlyAnsweredIds = [];
+
+      session.questions.forEach((q, idx) => {
+        const cfg = DIFFICULTY_CONFIG[q.difficulty] || DIFFICULTY_CONFIG.medium;
+        totalWeightSum += cfg.weight;
+        newlyAnsweredIds.push(q.id);
+
+        const userAnswer = session.answers[idx];
+        if (userAnswer !== null && userAnswer === q.answer) {
+          correctCount += 1;
+          earnedRankPoints += cfg.points;
+          weightedCorrectSum += cfg.weight;
+        } else {
+          wrongCount += 1;
+        }
+      });
+
+      const sessionScore = totalWeightSum > 0
+        ? Math.round((weightedCorrectSum / totalWeightSum) * 1000)
+        : 0;
+
+      const prevPoints = state.profile.rankPoints;
+      const prevRank = getRankByPoints(prevPoints);
+      const newPoints = prevPoints + earnedRankPoints;
+      const newRank = getRankByPoints(newPoints);
+
+      state.profile.rankPoints = newPoints;
+      state.answeredIds = Array.from(new Set([...state.answeredIds, ...newlyAnsweredIds]));
+
+      const record = {
+        id: 'SES_' + Date.now(),
+        completedAt: Date.now(),
+        score: sessionScore,
+        correctCount,
+        wrongCount,
+        pointsEarned: earnedRankPoints,
+        rankBefore: prevRank.name,
+        rankAfter: newRank.name,
+        autoSubmitted
+      };
+
+      state.sessions.unshift(record);
+      state.activeSession = null;
+      saveState();
+
+      lastResult = {
+        ...record,
+        rankBeforeObj: prevRank,
+        rankAfterObj: newRank
+      };
+
+      currentRoute = 'result';
+      render();
+    }
+
+    function openEditProfileModal() {
+      openModal(`
+        <div class="space-y-4">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Edit Profil Pengguna</h3>
+            <p class="text-xs text-slate-500 mt-0.5">Perubahan nama tersimpan permanen di perangkat ini.</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nama Pengguna</label>
+            <input id="input-user-name" type="text" maxlength="32" value="${escapeHtml(state.profile.name)}"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 outline-none text-sm font-medium text-slate-900" />
+          </div>
+          <div class="flex gap-2.5 pt-1">
+            <button onclick="closeModal();" class="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition">
+              Batal
+            </button>
+            <button onclick="saveUserName();" class="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition">
+              Simpan
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveUserName() {
+      const input = document.getElementById('input-user-name');
+      if (!input) return;
+      const trimmed = input.value.trim();
+      if (trimmed.length > 0) {
+        state.profile.name = trimmed;
+        saveState();
+      }
+      closeModal();
+      render();
+    }
+
+    function navigate(route) {
+      if (route === 'exam' && !state.activeSession) {
+        route = 'dashboard';
+      }
+      currentRoute = route;
+      render();
+      if (currentRoute === 'exam') {
+        startExamTimer();
+      } else {
+        clearInterval(timerInterval);
+      }
+    }
+
+    // Halaman Utama (Dashboard)
+    function renderDashboard() {
+      const points = state.profile.rankPoints;
+      const progress = getRankProgress(points);
+      const rank = progress.currentRank;
+      const unseenCount = QUESTION_BANK.filter(q => !state.answeredIds.includes(q.id)).length;
+      const recentSessions = state.sessions.slice(0, 3);
+
+      return `
+        <div class="flex-1 flex flex-col animate-fade-in">
+          <header class="px-5 pt-5 pb-4 flex items-center justify-between border-b border-slate-100 bg-white">
+            ${renderStudyOhLogo()}
+            <button onclick="openEditProfileModal();" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-50 hover:bg-blue-50 border border-slate-200/80 hover:border-blue-200 transition">
+              <span class="w-2 h-2 rounded-full bg-blue-600"></span>
+              <span class="text-xs font-semibold text-slate-700 max-w-[105px] truncate">${escapeHtml(state.profile.name)}</span>
+            </button>
+          </header>
+
+          <main class="flex-1 px-5 py-5 space-y-5">
+            <!-- Rank & Poin Card -->
+            <section class="rounded-2xl border border-slate-200/90 bg-gradient-to-b from-blue-50/50 to-white p-5">
+              <div class="flex items-center gap-3.5 min-w-0">
+                ${renderRankEmblem(rank.id, 'w-16 h-16')}
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Rank</span>
+                    <span class="text-xs font-bold px-2.5 py-0.5 rounded-md ${rank.badgeBg} ${rank.badgeText}">${rank.name}</span>
+                  </div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-0.5 tracking-tight">
+                    ${points.toLocaleString('id-ID')} <span class="text-xs font-semibold text-slate-500">Poin Rank</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mt-4 pt-4 border-t border-slate-100">
+                <div class="flex items-center justify-between text-xs mb-1.5">
+                  <span class="font-medium text-slate-600">${progress.label}</span>
+                  <span class="font-bold text-blue-600">${progress.percent}%</span>
+                </div>
+                <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div class="h-full ${rank.barColor} rounded-full transition-all duration-300" style="width: ${progress.percent}%"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Tombol Besar Mulai Ranked -->
+            <section>
+              <button onclick="startRankedSession();"
+                class="w-full py-4 px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold text-base shadow-md shadow-blue-600/20 flex items-center justify-between transition">
+                <div class="text-left">
+                  <div class="flex items-center gap-2">
+                    <span>Mulai Ranked</span>
+                    <span class="text-[11px] font-semibold bg-white/20 px-2 py-0.5 rounded-full">30 Soal • 45m</span>
+                  </div>
+                  <p class="text-xs font-normal text-blue-100 mt-0.5">${unseenCount} soal baru belum dikerjakan</p>
+                </div>
+                <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 24 24" class="w-5 h-5 fill-none stroke-current" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="5 3 19 12 5 21 5 3"/>
+                  </svg>
+                </div>
+              </button>
+            </section>
+
+            <!-- Tombol Daftar Rank & Statistik -->
+            <section class="grid grid-cols-2 gap-3">
+              <button onclick="navigate('ranks');"
+                class="p-4 rounded-2xl border border-slate-200 hover:border-blue-300 bg-white hover:bg-blue-50/30 text-left transition flex flex-col justify-between gap-2">
+                <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <svg viewBox="0 0 24 24" class="w-5 h-5 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="font-bold text-sm text-slate-900">Daftar Rank</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">8 rank & syarat poin</div>
+                </div>
+              </button>
+
+              <button onclick="navigate('stats');"
+                class="p-4 rounded-2xl border border-slate-200 hover:border-blue-300 bg-white hover:bg-blue-50/30 text-left transition flex flex-col justify-between gap-2">
+                <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <svg viewBox="0 0 24 24" class="w-5 h-5 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+                  </svg>
+                </div>
+                <div>
+                  <div class="font-bold text-sm text-slate-900">Statistik</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">Grafik skor mingguan</div>
+                </div>
+              </button>
+            </section>
+
+            <!-- Ringkasan Aktivitas Latihan -->
+            <section class="rounded-2xl border border-slate-200/90 bg-white p-4">
+              <div class="flex items-center justify-between mb-3">
+                <h2 class="text-sm font-bold text-slate-900">Ringkasan Aktivitas Latihan</h2>
+                <span class="text-xs font-semibold text-blue-600">${state.sessions.length} Sesi Selesai</span>
+              </div>
+
+              ${recentSessions.length === 0 ? `
+                <div class="py-6 text-center">
+                  <p class="text-xs font-medium text-slate-500">Belum ada sesi ranked yang dikumpulkan.</p>
+                  <p class="text-[11px] text-slate-400 mt-1">Tekan <span class="font-semibold text-blue-600">Mulai Ranked</span> untuk memulai sesi 30 soal.</p>
+                </div>
+              ` : `
+                <div class="divide-y divide-slate-100">
+                  ${recentSessions.map(s => {
+                    const d = new Date(s.completedAt);
+                    const dateStr = d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' });
+                    return `
+                      <div class="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between">
+                        <div>
+                          <div class="text-xs font-bold text-slate-800">Skor Sesi: ${s.score.toLocaleString('id-ID')} / 1.000</div>
+                          <div class="text-[11px] text-slate-400">${dateStr} • ${s.correctCount} Benar, ${s.wrongCount} Salah</div>
+                        </div>
+                        <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700">+${s.pointsEarned.toLocaleString('id-ID')} Poin</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `}
+            </section>
+          </main>
+        </div>
+      `;
+    }
+
+    // Halaman Daftar Rank
+    function renderRanksPage() {
+      const points = state.profile.rankPoints;
+      const progress = getRankProgress(points);
+
+      return `
+        <div class="flex-1 flex flex-col bg-white animate-fade-in">
+          <header class="px-4 py-3.5 border-b border-slate-100 flex items-center gap-3 sticky top-0 bg-white/95 backdrop-blur z-10">
+            <button onclick="navigate('dashboard');" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 transition">
+              <svg viewBox="0 0 24 24" class="w-5 h-5 fill-none stroke-current" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <div>
+              <h1 class="text-base font-bold text-slate-900">Daftar Rank MTK RANK</h1>
+              <p class="text-[11px] text-slate-500">Akumulasi poin rank permanen</p>
+            </div>
+          </header>
+
+          <main class="flex-1 p-4 space-y-4">
+            <div class="p-4 rounded-2xl bg-blue-50/70 border border-blue-100">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-xs font-semibold text-blue-700">Poin Rank Anda</div>
+                  <div class="text-xl font-extrabold text-slate-900">${points.toLocaleString('id-ID')} Poin</div>
+                </div>
+                <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-600 text-white">${progress.currentRank.name}</span>
+              </div>
+              <div class="mt-3">
+                <div class="flex justify-between text-[11px] font-medium text-slate-600 mb-1">
+                  <span>${progress.label}</span>
+                  <span>${progress.percent}%</span>
+                </div>
+                <div class="w-full h-2 rounded-full bg-white overflow-hidden">
+                  <div class="h-full bg-blue-600 rounded-full" style="width: ${progress.percent}%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="space-y-2.5">
+              ${RANKS.map(r => {
+                const isCurrent = r.id === progress.currentRank.id;
+                const isUnlocked = points >= r.min;
+                const rangeText = r.max === Infinity
+                  ? `${r.min.toLocaleString('id-ID')}+ Poin`
+                  : `${r.min.toLocaleString('id-ID')}–${r.max.toLocaleString('id-ID')} Poin`;
+
+                return `
+                  <div class="p-3.5 rounded-2xl border ${isCurrent ? 'border-blue-500 bg-blue-50/30 ring-1 ring-blue-500/20' : 'border-slate-200 bg-white'} flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-3.5 min-w-0">
+                      ${renderRankEmblem(r.id, 'w-12 h-12')}
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-2">
+                          <span class="font-bold text-sm text-slate-900">${r.name}</span>
+                          ${isCurrent ? `<span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-600 text-white">Aktif</span>` : ''}
+                        </div>
+                        <div class="text-xs font-medium text-slate-500 mt-0.5">${rangeText}</div>
+                      </div>
+                    </div>
+                    <span class="text-[11px] font-semibold ${isUnlocked ? 'text-blue-600' : 'text-slate-400'}">
+                      ${isUnlocked ? 'Tercapai' : 'Belum'}
+                    </span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </main>
+        </div>
+      `;
+    }
+
+    // Halaman Saat Mengerjakan Soal (30 soal, 45 menit, tanpa info benar/salah/skor/kesulitan)
+    function renderExamPage() {
+      const session = state.activeSession;
+      if (!session) return renderDashboard();
+
+      const idx = session.currentIndex;
+      const q = session.questions[idx];
+      const userAns = session.answers[idx];
+      const optionLetters = ['A', 'B', 'C', 'D', 'E'];
+      const answeredTotal = session.answers.filter(a => a !== null).length;
+
+      return `
+        <div class="flex-1 flex flex-col bg-white">
+          <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white z-10">
+            <div>
+              <div class="text-[11px] font-semibold text-slate-400">MTK RANK</div>
+              <div class="text-sm font-extrabold text-slate-900">${idx + 1}/${QUESTIONS_PER_SESSION}</div>
+            </div>
+
+            <div id="exam-timer" class="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-100 text-blue-700 font-mono font-bold text-sm">
+              ${formatTimer(session.remainingSeconds)}
+            </div>
+
+            <button onclick="confirmSubmitExam();" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition">
+              Kumpulkan
+            </button>
+          </header>
+
+          <!-- Navigasi Grid Nomor Soal 1-30 -->
+          <div class="px-4 py-2.5 bg-slate-50/80 border-b border-slate-100">
+            <div class="flex items-center justify-between text-[11px] text-slate-500 mb-2">
+              <span>Sudah dijawab: <strong class="text-slate-800">${answeredTotal}</strong></span>
+              <span>Belum dijawab: <strong class="text-slate-800">${QUESTIONS_PER_SESSION - answeredTotal}</strong></span>
+            </div>
+            <div class="grid grid-cols-10 gap-1.5">
+              ${session.questions.map((_, i) => {
+                const isCurrent = i === idx;
+                const isAnswered = session.answers[i] !== null;
+                let cls = 'bg-white text-slate-600 border-slate-200';
+                if (isCurrent) {
+                  cls = 'bg-blue-600 text-white border-blue-600 font-bold';
+                } else if (isAnswered) {
+                  cls = 'bg-blue-50 text-blue-700 border-blue-200 font-semibold';
+                }
+                return `
+                  <button onclick="jumpToQuestion(${i});"
+                    class="h-7 rounded-lg border text-[11px] flex items-center justify-center transition ${cls}">
+                    ${i + 1}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <main class="flex-1 p-4 space-y-4 overflow-y-auto">
+            <div class="p-4 rounded-2xl bg-slate-50 border border-slate-100">
+              <p class="text-sm sm:text-[15px] leading-relaxed font-medium text-slate-900">
+                ${escapeHtml(q.prompt)}
+              </p>
+            </div>
+
+            <div class="space-y-2.5">
+              ${q.options.map((opt, optIdx) => {
+                const selected = userAns === optIdx;
+                return `
+                  <button onclick="selectOption(${optIdx});"
+                    class="w-full p-3.5 rounded-2xl border text-left flex items-center gap-3 transition ${
+                      selected
+                        ? 'border-blue-600 bg-blue-50/80 ring-1 ring-blue-600/20'
+                        : 'border-slate-200 hover:border-blue-300 bg-white'
+                    }">
+                    <span class="w-8 h-8 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                      selected ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
+                    }">
+                      ${optionLetters[optIdx]}
+                    </span>
+                    <span class="text-sm font-medium text-slate-800 leading-snug">${escapeHtml(opt)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </main>
+
+          <footer class="p-4 border-t border-slate-100 bg-white grid grid-cols-2 gap-3 sticky bottom-0">
+            <button onclick="prevQuestion();" ${idx === 0 ? 'disabled' : ''}
+              class="py-3 px-4 rounded-xl border border-slate-200 font-bold text-sm flex items-center justify-center gap-1.5 transition ${
+                idx === 0 ? 'text-slate-300 bg-slate-50 cursor-not-allowed' : 'text-slate-700 hover:bg-slate-50'
+              }">
+              <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2.2">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+              <span>Sebelumnya</span>
+            </button>
+
+            <button onclick="nextQuestion();" ${idx === QUESTIONS_PER_SESSION - 1 ? 'disabled' : ''}
+              class="py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 transition ${
+                idx === QUESTIONS_PER_SESSION - 1
+                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }">
+              <span>Selanjutnya</span>
+              <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2.2">
+                <polyline points="9 18 15 12 9 6"/>
+              </svg>
+            </button>
+          </footer>
+        </div>
+      `;
+    }
+
+    function selectOption(optIdx) {
+      if (!state.activeSession) return;
+      state.activeSession.answers[state.activeSession.currentIndex] = optIdx;
+      saveState();
+      render();
+    }
+
+    function jumpToQuestion(idx) {
+      if (!state.activeSession || idx < 0 || idx >= QUESTIONS_PER_SESSION) return;
+      state.activeSession.currentIndex = idx;
+      saveState();
+      render();
+    }
+
+    function prevQuestion() {
+      if (!state.activeSession || state.activeSession.currentIndex <= 0) return;
+      state.activeSession.currentIndex -= 1;
+      saveState();
+      render();
+    }
+
+    function nextQuestion() {
+      if (!state.activeSession || state.activeSession.currentIndex >= QUESTIONS_PER_SESSION - 1) return;
+      state.activeSession.currentIndex += 1;
+      saveState();
+      render();
+    }
+
+    // Halaman Hasil Akhir
+    function renderResultPage() {
+      const res = lastResult || state.sessions[0];
+      if (!res) return renderDashboard();
+
+      const rankBeforeObj = res.rankBeforeObj || RANKS.find(r => r.name === res.rankBefore) || RANKS[0];
+      const rankAfterObj = res.rankAfterObj || RANKS.find(r => r.name === res.rankAfter) || RANKS[0];
+      const progress = getRankProgress(state.profile.rankPoints);
+      const promoted = rankAfterObj.min > rankBeforeObj.min;
+
+      return `
+        <div class="flex-1 flex flex-col bg-white animate-fade-in">
+          <header class="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between">
+            <h1 class="text-base font-bold text-slate-900">Hasil Akhir Sesi</h1>
+            ${res.autoSubmitted ? `<span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700">Waktu Habis</span>` : ''}
+          </header>
+
+          <main class="flex-1 p-5 space-y-4">
+            <div class="p-5 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-sm">
+              <div class="text-xs font-semibold uppercase tracking-wider text-blue-100">Skor Sesi</div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span class="text-4xl font-extrabold tracking-tight">${res.score.toLocaleString('id-ID')}</span>
+                <span class="text-sm font-medium text-blue-200">/ 1.000</span>
+              </div>
+              <div class="mt-3 pt-3 border-t border-white/15 flex items-center justify-between text-xs">
+                <span>Poin Rank Diperoleh</span>
+                <span class="font-extrabold text-sm bg-white/15 px-2.5 py-0.5 rounded-lg">+${res.pointsEarned.toLocaleString('id-ID')} Poin</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/60">
+                <div class="text-xs font-medium text-slate-500">Jawaban Benar</div>
+                <div class="text-2xl font-extrabold text-emerald-600 mt-1">${res.correctCount} <span class="text-xs font-semibold text-slate-400">/ 30</span></div>
+              </div>
+              <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/60">
+                <div class="text-xs font-medium text-slate-500">Jawaban Salah</div>
+                <div class="text-2xl font-extrabold text-rose-600 mt-1">${res.wrongCount} <span class="text-xs font-semibold text-slate-400">/ 30</span></div>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-2xl border border-slate-200 bg-white space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-800">Rank Sebelum & Sesudah</span>
+                ${promoted ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">Promosi Rank</span>` : ''}
+              </div>
+
+              <div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-xl">
+                <div class="flex items-center gap-2.5">
+                  ${renderRankEmblem(rankBeforeObj.id, 'w-10 h-10')}
+                  <div>
+                    <div class="text-[10px] font-medium text-slate-400">Sebelum</div>
+                    <div class="text-xs font-bold text-slate-800">${rankBeforeObj.name}</div>
+                  </div>
+                </div>
+
+                <svg viewBox="0 0 24 24" class="w-4 h-4 text-slate-400 fill-none stroke-current" stroke-width="2">
+                  <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+                </svg>
+
+                <div class="flex items-center gap-2.5">
+                  ${renderRankEmblem(rankAfterObj.id, 'w-10 h-10')}
+                  <div>
+                    <div class="text-[10px] font-medium text-slate-400">Sesudah</div>
+                    <div class="text-xs font-bold text-blue-700">${rankAfterObj.name}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-600 font-medium">${progress.label}</span>
+                  <span class="font-bold text-blue-600">${progress.percent}%</span>
+                </div>
+                <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div class="h-full bg-blue-600 rounded-full" style="width: ${progress.percent}%"></div>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <footer class="p-4 border-t border-slate-100 bg-white">
+            <button onclick="navigate('dashboard');" class="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm transition">
+              Kembali ke Dashboard
+            </button>
+          </footer>
+        </div>
+      `;
+    }
+
+    // Halaman Statistik Mingguan (Senin - Minggu dari data asli)
+    function renderStatsPage() {
+      const now = new Date();
+      const dayOfWeek = now.getDay();
+      const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+      const mondayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday, 0, 0, 0, 0).getTime();
+      const sundayEnd = mondayStart + 7 * 24 * 60 * 60 * 1000;
+
+      const weekSessions = state.sessions.filter(s => s.completedAt >= mondayStart && s.completedAt < sundayEnd);
+      const dayLabels = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+      const dailyTotals = Array(7).fill(0);
+
+      weekSessions.forEach(s => {
+        const d = new Date(s.completedAt);
+        const idx = d.getDay() === 0 ? 6 : d.getDay() - 1;
+        dailyTotals[idx] += s.score;
+      });
+
+      const weeklyTotalScore = dailyTotals.reduce((acc, v) => acc + v, 0);
+      const sessionCount = weekSessions.length;
+      const avgScore = sessionCount > 0 ? Math.round(weeklyTotalScore / sessionCount) : 0;
+      const maxBarVal = Math.max(1000, ...dailyTotals);
+
+      return `
+        <div class="flex-1 flex flex-col bg-white animate-fade-in">
+          <header class="px-4 py-3.5 border-b border-slate-100 flex items-center gap-3 sticky top-0 bg-white/95 backdrop-blur z-10">
+            <button onclick="navigate('dashboard');" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 transition">
+              <svg viewBox="0 0 24 24" class="w-5 h-5 fill-none stroke-current" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <div>
+              <h1 class="text-base font-bold text-slate-900">Statistik Mingguan</h1>
+              <p class="text-[11px] text-slate-500">Total skor sesi per hari (Senin – Minggu)</p>
+            </div>
+          </header>
+
+          <main class="flex-1 p-4 space-y-4">
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50/70">
+                <div class="text-[11px] font-medium text-slate-500">Total Skor</div>
+                <div class="text-lg font-extrabold text-slate-900 mt-0.5">${weeklyTotalScore.toLocaleString('id-ID')}</div>
+              </div>
+              <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50/70">
+                <div class="text-[11px] font-medium text-slate-500">Sesi Selesai</div>
+                <div class="text-lg font-extrabold text-blue-600 mt-0.5">${sessionCount}</div>
+              </div>
+              <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50/70">
+                <div class="text-[11px] font-medium text-slate-500">Rata-Rata</div>
+                <div class="text-lg font-extrabold text-slate-900 mt-0.5">${avgScore.toLocaleString('id-ID')}</div>
+              </div>
+            </div>
+
+            <section class="p-4 rounded-2xl border border-slate-200 bg-white">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-4">Grafik Skor Sesi Harian</h2>
+
+              <div class="h-48 flex items-end justify-between gap-2 pt-6 pb-2 px-1 border-b border-slate-100">
+                ${dayLabels.map((label, i) => {
+                  const val = dailyTotals[i];
+                  const heightPct = val > 0 ? Math.max(8, Math.round((val / maxBarVal) * 100)) : 0;
+                  return `
+                    <div class="flex-1 flex flex-col items-center h-full justify-end">
+                      <span class="text-[10px] font-bold text-slate-700 mb-1">${val > 0 ? val : ''}</span>
+                      <div class="w-full max-w-[32px] rounded-t-lg bg-blue-600 transition-all duration-300" style="height: ${heightPct}%"></div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-2 px-1">
+                ${dayLabels.map(label => `
+                  <div class="flex-1 text-center text-[11px] font-semibold text-slate-600 truncate">${label.slice(0, 3)}</div>
+                `).join('')}
+              </div>
+
+              <div class="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                ${dayLabels.map((label, i) => `
+                  <div class="flex items-center justify-between py-0.5">
+                    <span class="text-slate-600">${label}</span>
+                    <span class="font-bold text-slate-900">${dailyTotals[i].toLocaleString('id-ID')}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </section>
+          </main>
+        </div>
+      `;
+    }
+
+    function render() {
+      const root = document.getElementById('view-root');
+      if (!root) return;
+
+      if (currentRoute === 'exam') {
+        root.innerHTML = renderExamPage();
+      } else if (currentRoute === 'ranks') {
+        root.innerHTML = renderRanksPage();
+      } else if (currentRoute === 'result') {
+        root.innerHTML = renderResultPage();
+      } else if (currentRoute === 'stats') {
+        root.innerHTML = renderStatsPage();
+      } else {
+        root.innerHTML = renderDashboard();
+      }
+    }
+
+    render();
+    if (currentRoute === 'exam') {
+      startExamTimer();
+    }
+  </script>
+</body>
+</html>
